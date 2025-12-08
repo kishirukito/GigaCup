@@ -1,88 +1,114 @@
 import { NextResponse } from 'next/server';
-import { createServerClient } from '@/lib/supabase';
-import { successResponse, errorResponse } from '@/lib/middleware';
+import { createClient } from '@supabase/supabase-js';
 
 export async function POST(request: Request) {
     try {
-        const { email, password, username } = await request.json();
+        const { email, password, username, avatar_url } = await request.json();
 
-        if (!email || !password || !username) {
-            return errorResponse('Email, password, and username are required');
+        // Validaciones
+        if (!email || !password) {
+            return NextResponse.json(
+                {
+                    success: false,
+                    error: 'Email y password son requeridos',
+                },
+                { status: 400 }
+            );
         }
 
-        const supabase = createServerClient();
+        // Crear cliente con service role para evitar problemas de RLS
+        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+        const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-        // Registrar usuario en Supabase Auth
-        const { data: authData, error: authError } = await supabase.auth.signUp({
+        if (!supabaseServiceKey) {
+            return NextResponse.json(
+                {
+                    success: false,
+                    error: 'SUPABASE_SERVICE_ROLE_KEY no está configurada.',
+                },
+                { status: 500 }
+            );
+        }
+
+        const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
+            auth: {
+                autoRefreshToken: false,
+                persistSession: false,
+            },
+        });
+
+        console.log('Registrando usuario:', { email, username });
+
+        // Crear usuario en auth.users (esto dispara los triggers automáticos)
+        const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
             email,
             password,
-            options: {
-                data: {
-                    username,
-                },
+            email_confirm: true, // Auto-confirmar email
+            user_metadata: {
+                username: username || email.split('@')[0],
+                avatar_url: avatar_url || null,
             },
         });
 
         if (authError) {
-            return errorResponse(authError.message);
+            console.error('Error al crear usuario:', authError);
+            return NextResponse.json(
+                {
+                    success: false,
+                    error: authError.message,
+                },
+                { status: 400 }
+            );
         }
 
-        if (!authData.user) {
-            return errorResponse('User creation failed');
-        }
+        console.log('Usuario creado en auth.users:', authData.user.id);
 
-        // Crear perfil manualmente (por si el trigger no funciona)
-        const { data: profile, error: profileError } = await supabase
+        // Esperar un momento para que los triggers se ejecuten
+        await new Promise(resolve => setTimeout(resolve, 1000));
+
+        // Obtener el perfil creado automáticamente por el trigger
+        const { data: profile, error: profileError } = await supabaseAdmin
             .from('profiles')
-            .insert({
-                auth_id: authData.user.id,
-                username: username,
-                avatar_url: null,
-            })
-            .select()
-            .single();
-
-        if (profileError) {
-            // Si el perfil ya existe (trigger funcionó), ignorar el error
-            if (!profileError.message.includes('duplicate') && !profileError.message.includes('unique')) {
-                console.error('Profile creation error:', profileError);
-                return errorResponse('Database error saving new user');
-            }
-        }
-
-        // Obtener el ID del perfil (ya sea recién creado o existente)
-        const { data: userProfile } = await supabase
-            .from('profiles')
-            .select('id')
+            .select(`
+                id,
+                auth_id,
+                username,
+                avatar_url,
+                created_at
+            `)
             .eq('auth_id', authData.user.id)
             .single();
 
-        if (userProfile) {
-            // Asignar rol por defecto 'user'
-            const { data: defaultRole } = await supabase
-                .from('user_roles')
-                .select('id')
-                .eq('role_name', 'user')
-                .single();
-
-            if (defaultRole) {
-                await supabase
-                    .from('user_role_assignments')
-                    .insert({
-                        user_id: userProfile.id,
-                        role_id: defaultRole.id,
-                    });
-            }
+        if (profileError) {
+            console.error('Error al obtener perfil:', profileError);
         }
 
-        return successResponse(
+        // El trigger ya asignó el rol 'user' automáticamente
+        // No necesitamos hacer nada más
+
+        return NextResponse.json(
             {
-                user: authData.user,
-                session: authData.session,
+                success: true,
+                message: 'Usuario registrado exitosamente',
+                data: {
+                    user: {
+                        id: authData.user.id,
+                        email: authData.user.email,
+                        created_at: authData.user.created_at,
+                    },
+                    profile: profile,
+                },
             },
-            'User registered successfully'
+            { status: 201 }
         );
     } catch (error: any) {
-        return errorResponse(error.message || 'Registration failed', 500);
+        console.error('Error inesperado:', error);
+        return NextResponse.json(
+            {
+                success: false,
+                error: error.message,
+            },
+            { status: 500 }
+        );
     }
 }

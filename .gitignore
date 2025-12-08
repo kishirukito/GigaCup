@@ -47,3 +47,19 @@ Gigacup_API.postman_collection.json
 
 # Sample data
 sample_data.sql
+
+# Test scripts and endpoints (development only)
+/app/api/insert-game/
+/app/api/insert-user/
+/scripts/insert-game.ts
+/scripts/insert-game.ps1
+/scripts/insert-user.ts
+/scripts/insert-user.ps1
+test-supabase-connection.ts
+test-supabase-simple.js
+test-create-user.ps1
+
+/app/api/test-supabase/route.ts
+
+# Documentation (development only)
+/docs/
